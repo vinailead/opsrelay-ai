@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>OpsRelay AI | Multi-API Claude Triage Bot</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <a href="#main-heading" class="skip-link visually-hidden">Skip to main console</a>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">OR</div>
+      <div>
+        <h1 id="main-heading" tabindex="-1">OpsRelay AI</h1>
+        <p class="subtitle">Autonomous Claude Triage Bot &amp; Multi-API Workflow Engine</p>
+      </div>
+    </div>
+
+    <nav class="topbar-actions" aria-label="Workspace actions">
+      <span id="mode-pill" class="pill pill-info">Checking mode…</span>
+      <button type="button" id="open-webhook-btn" class="btn btn-secondary">
+        Simulate Webhook
+      </button>
+      <button type="button" id="open-claude-btn" class="btn btn-primary">
+        Claude Settings
+      </button>
+    </nav>
+  </header>
+
+  <div class="live-region visually-hidden" aria-live="polite" aria-atomic="true" id="announcer"></div>
+
+  <div class="workspace-grid">
+    <main class="main-column">
+      <section class="card metrics-strip" aria-labelledby="metrics-heading">
+        <h2 id="metrics-heading" class="visually-hidden">System Metrics</h2>
+        <div class="metric">
+          <span class="metric-label">Total Workflows</span>
+          <strong id="stat-total" class="metric-value">0</strong>
+        </div>
+        <div class="metric">
+          <span class="metric-label">Completed</span>
+          <strong id="stat-completed" class="metric-value">0</strong>
+        </div>
+        <div class="metric">
+          <span class="metric-label">Active Queue</span>
+          <strong id="stat-active" class="metric-value">0</strong>
+        </div>
+        <div class="metric">
+          <span class="metric-label">Avg Duration</span>
+          <strong id="stat-duration" class="metric-value">0 ms</strong>
+        </div>
+      </section>
+
+      <section class="card composer-card" aria-labelledby="composer-heading">
+        <div class="section-head">
+          <div>
+            <h2 id="composer-heading">Bot Triage Console</h2>
+            <p class="muted">
+              Ask OpsRelay AI to investigate incidents across live Vendor Status, GitHub, OSV.dev CVEs, and npm/PyPI APIs.
+            </p>
+          </div>
+          <span id="sse-badge" class="pill pill-ok">Live Stream</span>
+        </div>
+
+        <div class="preset-bar" role="group" aria-label="Sample multi-API triage scenarios">
+          <button type="button" class="chip" data-preset="checkout">
+            Checkout 502 + express@4.17.1 + Cloudflare
+          </button>
+          <button type="button" class="chip" data-preset="python">
+            Python CVE Audit: requests==2.25.0 + psf/requests
+          </button>
+          <button type="button" class="chip" data-preset="vendors">
+            Vendor Outage Sweep (GitHub, Cloudflare, Vercel, npm)
+          </button>
+        </div>
+
+        <form id="triage-form" class="triage-form">
+          <div class="field-group">
+            <label for="triage-message">Incident or Support Query</label>
+            <span id="triage-hint" class="field-hint">
+              Include vendor names, packages (name@version or name==version), or GitHub repos (owner/repo).
+            </span>
+            <textarea
+              id="triage-message"
+              name="message"
+              rows="3"
+              required
+              aria-describedby="triage-hint"
+              placeholder="e.g., Production checkout is returning 502 errors on express@4.17.1. Check Cloudflare &amp; GitHub status, audit CVEs, and search open issues in expressjs/express."
+            ></textarea>
+          </div>
+
+          <div class="form-row">
+            <div class="field-group compact">
+              <label for="triage-channel">Channel</label>
+              <select id="triage-channel" name="channel">
+                <option value="web">Web Console</option>
+                <option value="slack">Slack Bot</option>
+                <option value="discord">Discord Bot</option>
+                <option value="api">REST API</option>
+              </select>
+            </div>
+            <div class="field-group compact">
+              <label for="triage-idem">Idempotency Key (optional)</label>
+              <input id="triage-idem" name="idempotencyKey" type="text" placeholder="incident-1042">
+            </div>
+            <div class="form-submit">
+              <button type="submit" id="submit-triage-btn" class="btn btn-primary">
+                Run Automated Triage
+              </button>
+            </div>
+          </div>
+        </form>
+      </section>
+
+      <section class="card report-card" aria-labelledby="report-heading">
+        <div class="section-head">
+          <h2 id="report-heading">Active Triage Report &amp; Execution Trace</h2>
+          <div class="report-actions">
+            <button type="button" id="retry-workflow-btn" class="btn btn-secondary" hidden>
+              Replay Workflow
+            </button>
+            <button type="button" id="copy-reply-btn" class="btn btn-secondary" hidden>
+              Copy Bot Reply
+            </button>
+          </div>
+        </div>
+
+        <div id="report-empty" class="empty-state">
+          Select a workflow from the right panel or submit an incident above to inspect live Claude orchestration, external API latencies, and structured findings.
+        </div>
+
+        <div id="report-content" hidden>
+          <div class="report-banner">
+            <span id="report-severity" class="severity-badge">INFO</span>
+            <div class="report-title-wrap">
+              <h3 id="report-headline"></h3>
+              <p id="report-meta" class="muted"></p>
+            </div>
+          </div>
+
+          <div class="report-grid">
+            <div class="report-block">
+              <h3>Executive Summary</h3>
+              <p id="report-summary"></p>
+              <h3>Root Cause Hypothesis</h3>
+              <p id="report-root-cause"></p>
+            </div>
+
+            <div class="report-block">
+              <h3>Recommended Actions</h3>
+              <ol id="report-actions" class="action-list"></ol>
+            </div>
+          </div>
+
+          <div class="report-block">
+            <h3>Live API Evidence</h3>
+            <ul id="report-evidence" class="evidence-list"></ul>
+          </div>
+
+          <div class="report-block">
+            <h3>Formatted Bot Reply</h3>
+            <pre id="report-reply" class="code-block"></pre>
+          </div>
+
+          <div class="report-block">
+            <h3>Workflow Step Audit Trail</h3>
+            <div class="table-wrap">
+              <table>
+                <caption>Ordered trace of workflow lifecycle, Claude turns, and external API tool calls</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Step</th>
+                    <th scope="col">Type</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Latency</th>
+                    <th scope="col">Details</th>
+                  </tr>
+                </thead>
+                <tbody id="steps-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <aside class="side-column" aria-label="Workflows and integration health">
+      <section class="card" aria-labelledby="workflows-heading">
+        <div class="section-head">
+          <h2 id="workflows-heading">Recent Workflows</h2>
+          <button type="button" id="refresh-btn" class="btn btn-ghost">Refresh</button>
+        </div>
+        <ul id="workflow-list" class="workflow-list"></ul>
+      </section>
+
+      <section class="card" aria-labelledby="health-heading">
+        <div class="section-head">
+          <h2 id="health-heading">API Integrations &amp; Circuit Breakers</h2>
+        </div>
+        <ul id="integration-list" class="integration-list"></ul>
+      </section>
+    </aside>
+  </div>
+
+  <!-- Native <dialog> for Claude Runtime Configuration -->
+  <dialog id="claude-dialog" class="modal" aria-labelledby="claude-dialog-title">
+    <form id="claude-config-form" method="dialog" class="modal-form">
+      <div class="modal-head">
+        <h2 id="claude-dialog-title">Claude AI Configuration</h2>
+        <button type="button" class="btn btn-ghost close-modal-btn" aria-label="Close Claude settings">Close</button>
+      </div>
+      <p class="muted">
+        Add an Anthropic API key to run live Claude Tool Use reasoning. Without a key, OpsRelay AI uses its deterministic orchestrator while still querying real live external APIs.
+      </p>
+      <div class="field-group">
+        <label for="claude-key-input">Anthropic API Key</label>
+        <input id="claude-key-input" name="apiKey" type="password" autocomplete="off" placeholder="sk-ant-...">
+      </div>
+      <div class="field-group">
+        <label for="claude-model-input">Claude Model</label>
+        <input id="claude-model-input" name="model" type="text" value="claude-sonnet-4-5" required>
+      </div>
+      <div class="modal-actions">
+        <button type="button" id="clear-claude-key-btn" class="btn btn-secondary">Use Simulated Mode</button>
+        <button type="submit" class="btn btn-primary">Save Settings</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native <dialog> for Signed Webhook Simulator -->
+  <dialog id="webhook-dialog" class="modal" aria-labelledby="webhook-dialog-title">
+    <form id="webhook-sim-form" class="modal-form">
+      <div class="modal-head">
+        <h2 id="webhook-dialog-title">Signed Bot Webhook Simulator</h2>
+        <button type="button" class="btn btn-ghost close-modal-btn" aria-label="Close webhook simulator">Close</button>
+      </div>
+      <p class="muted">
+        Signs the payload with HMAC-SHA256, verifies the signature, deduplicates by Event ID, and enqueues an async triage workflow.
+      </p>
+      <div class="field-group">
+        <label for="wh-channel">Source Channel</label>
+        <select id="wh-channel" name="channel">
+          <option value="slack">Slack Bot Event</option>
+          <option value="discord">Discord Bot Event</option>
+          <option value="webhook">PagerDuty / Custom Webhook</option>
+        </select>
+      </div>
+      <div class="field-group">
+        <label for="wh-sender">Sender / Service</label>
+        <input id="wh-sender" name="sender" type="text" value="alertmanager-prod" required>
+      </div>
+      <div class="field-group">
+        <label for="wh-event-id">Event ID (Idempotency)</label>
+        <input id="wh-event-id" name="eventId" type="text" placeholder="evt-99281">
+      </div>
+      <div class="field-group">
+        <label for="wh-message">Webhook Message</label>
+        <textarea id="wh-message" name="message" rows="3" required>High 5xx rate in auth-service running lodash@4.17.20. Check Cloudflare and Vercel status.</textarea>
+      </div>
+      <div id="wh-result" class="muted" aria-live="polite"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-secondary close-modal-btn">Cancel</button>
+        <button type="submit" class="btn btn-primary">Send Signed Webhook</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
