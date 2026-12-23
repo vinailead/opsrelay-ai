@@ -178,6 +178,28 @@ export class OpsRelayStore {
     return row ? this.mapWorkflow(row) : null;
   }
 
+  // One process owns a database. Never automatically re-send an interrupted
+  // attempt, since it may already have reached an external delivery target.
+  recoverPending(): WorkflowRecord[] {
+    const now = new Date().toISOString();
+    this.db.prepare(
+      `UPDATE workflows SET status = 'failed', completed_at = ?, updated_at = ?, error = ?
+       WHERE status = 'running'`
+    ).run(now, now, "Worker interrupted. Check prior side effects before manually retrying.");
+    const rows = this.db.prepare(
+      "SELECT * FROM workflows WHERE status IN ('queued', 'retrying') ORDER BY created_at, rowid"
+    ).all() as Record<string, unknown>[];
+    return rows.map(row => this.mapWorkflow(row));
+  }
+
+  claimAttempt(id: string, previousAttempts: number): WorkflowRecord | null {
+    const row = this.db.prepare(
+      `UPDATE workflows SET status = 'running', attempts = attempts + 1, error = NULL, updated_at = ?
+       WHERE id = ? AND attempts = ? AND status IN ('queued', 'retrying') RETURNING *`
+    ).get(new Date().toISOString(), id, previousAttempts) as Record<string, unknown> | undefined;
+    return row ? this.mapWorkflow(row) : null;
+  }
+
   listWorkflows(limit = 30): WorkflowRecord[] {
     const rows = this.db
       .prepare("SELECT * FROM workflows ORDER BY created_at DESC LIMIT ?")

@@ -30,7 +30,10 @@ export interface WorkflowEngineEvents {
 }
 
 export class WorkflowEngine extends EventEmitter {
-  private readonly queue: string[] = [];
+  private readonly queue: Array<{ id: string; attempts: number }> = [];
+  private readonly timers = new Set<NodeJS.Timeout>();
+  private stopping = false;
+  private onIdle?: () => void;
   private activeWorkers = 0;
 
   constructor(
@@ -40,6 +43,36 @@ export class WorkflowEngine extends EventEmitter {
     private readonly options: { concurrency: number; maxRetries: number }
   ) {
     super();
+  }
+
+  recover(): void {
+    for (const row of this.store.recoverPending()) {
+      if (row.status === "retrying") this.scheduleRetry(row);
+      else this.queue.push({ id: row.id, attempts: row.attempts });
+    }
+    this.pump();
+  }
+
+  stop(onIdle: () => void): void {
+    if (this.stopping) return;
+    this.stopping = true;
+    for (const timer of this.timers) clearTimeout(timer);
+    this.timers.clear();
+    if (this.activeWorkers === 0) onIdle();
+    else this.onIdle = onIdle;
+  }
+
+  private scheduleRetry(row: WorkflowRecord): void {
+    if (this.stopping) return;
+    const delay = Math.min(500 * 2 ** (row.attempts - 1), 4000);
+    const remaining = Math.min(delay, Math.max(0, Date.parse(row.updatedAt) + delay - Date.now()));
+    const timer = setTimeout(() => {
+      this.timers.delete(timer);
+      if (this.stopping) return;
+      this.queue.push({ id: row.id, attempts: row.attempts });
+      this.pump();
+    }, remaining);
+    this.timers.add(timer);
   }
 
   enqueue(input: EnqueueWorkflowInput): EnqueueResult {
@@ -70,7 +103,7 @@ export class WorkflowEngine extends EventEmitter {
     });
 
     this.emit("workflow_updated", { workflow });
-    this.queue.push(id);
+    this.queue.push({ id, attempts: workflow.attempts });
     this.pump();
 
     return { workflow, deduplicated: false };
@@ -79,7 +112,8 @@ export class WorkflowEngine extends EventEmitter {
   retryWorkflow(workflowId: string): WorkflowRecord | null {
     const wf = this.store.getWorkflow(workflowId);
     if (!wf) return null;
-    if (wf.status === "running" || wf.status === "queued") {
+    // The backoff timer already owns the next attempt while retrying.
+    if (wf.status === "running" || wf.status === "queued" || wf.status === "retrying") {
       return wf;
     }
 
@@ -96,7 +130,7 @@ export class WorkflowEngine extends EventEmitter {
     });
 
     this.emit("workflow_updated", { workflow: updated });
-    this.queue.push(workflowId);
+    this.queue.push({ id: workflowId, attempts: updated.attempts });
     this.pump();
     return updated;
   }
@@ -123,29 +157,23 @@ export class WorkflowEngine extends EventEmitter {
   }
 
   private pump(): void {
-    while (this.activeWorkers < this.options.concurrency && this.queue.length > 0) {
-      const nextId = this.queue.shift()!;
+    while (!this.stopping && this.activeWorkers < this.options.concurrency && this.queue.length > 0) {
+      const next = this.queue.shift()!;
       this.activeWorkers += 1;
-      void this.executeWorkflow(nextId).finally(() => {
+      void this.executeWorkflow(next.id, next.attempts).finally(() => {
         this.activeWorkers -= 1;
+        if (this.activeWorkers === 0) this.onIdle?.();
         this.pump();
       });
     }
   }
 
-  private async executeWorkflow(workflowId: string): Promise<void> {
-    const wf = this.store.getWorkflow(workflowId);
+  private async executeWorkflow(workflowId: string, previousAttempts: number): Promise<void> {
+    const wf = this.store.claimAttempt(workflowId, previousAttempts);
     if (!wf) return;
-
-    const attempt = wf.attempts + 1;
+    const attempt = wf.attempts;
     const start = Date.now();
-
-    const running = this.store.updateWorkflow(workflowId, {
-      status: "running",
-      attempts: attempt,
-      error: null,
-    })!;
-    this.emit("workflow_updated", { workflow: running });
+    this.emit("workflow_updated", { workflow: wf });
 
     this.recordStep(workflowId, {
       stepType: "lifecycle",
@@ -227,11 +255,7 @@ export class WorkflowEngine extends EventEmitter {
         })!;
         this.emit("workflow_updated", { workflow: retrying });
 
-        const delayMs = Math.min(500 * 2 ** (attempt - 1), 4000);
-        setTimeout(() => {
-          this.queue.push(workflowId);
-          this.pump();
-        }, delayMs);
+        this.scheduleRetry(retrying);
       } else {
         const failed = this.store.updateWorkflow(workflowId, {
           status: "failed",

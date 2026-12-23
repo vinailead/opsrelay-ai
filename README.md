@@ -122,3 +122,15 @@ A multi-stage `Dockerfile` is included for Cloud Run, ECS, Fly.io, or Railway:
 docker build -t opsrelay-ai .
 docker run -p 3080:3080 --env-file .env opsrelay-ai
 ```
+
+## Restart behavior
+
+Run **one OpsRelay server process per SQLite file**. The worker pool within
+that process supports concurrent workflows. The server restores queued work
+and computes the remaining retry delay from the persisted attempt and update
+time. An atomic SQLite claim rejects stale attempts.
+
+On restart, an interrupted running attempt is marked failed for manual review.
+Check the audit trail and downstream delivery state before retrying. Generic
+webhooks receive the workflow ID as an Idempotency-Key header. Receivers must
+honor that key for deduplication. Delivery across a crash is not exactly-once.

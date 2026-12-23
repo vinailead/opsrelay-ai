@@ -148,6 +148,7 @@ export class WebhookDispatcher {
 
     const body = JSON.stringify(payload);
     const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (target === "generic_webhook") headers["Idempotency-Key"] = input.workflowId;
     if (target === "generic_webhook" && this.config.webhookSigningSecret) {
       headers["X-OpsRelay-Signature"] = `sha256=${computeHmacSha256(
         this.config.webhookSigningSecret,
