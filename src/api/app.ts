@@ -97,6 +97,8 @@ export function createOpsRelayApp(
     maxRetries: config.workflowMaxRetries,
   });
 
+  engine.recover();
+
   const app = express();
   app.disable("x-powered-by");
 
@@ -395,8 +397,10 @@ export function createOpsRelayApp(
     engine,
     orchestrator,
     close: () => {
-      store.close();
-      logger.info("OpsRelay AI store closed");
+      engine.stop(() => {
+        store.close();
+        logger.info("OpsRelay AI store closed");
+      });
     },
   };
 }

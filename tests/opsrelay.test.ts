@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { OpsRelayStore } from "../src/core/db.js";
 import { IncomingMessage, ServerResponse } from "node:http";
 import { Duplex } from "node:stream";
 import { after, before, describe, it } from "node:test";
@@ -298,6 +302,66 @@ describe("OpsRelay AI end-to-end API, multi-API orchestration, and webhooks", ()
 
   after(() => {
     instance.close();
+  });
+
+  it("recovers pending work once and flags uncertain deliveries for review", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "opsrelay-restart-"));
+    const dbPath = join(dir, "jobs.sqlite");
+    const prior = new OpsRelayStore(dbPath);
+    const deliveries: string[] = [];
+    for (const id of ["queued", "retrying", "interrupted"]) {
+      prior.createWorkflow({
+        id, sessionId: id, channel: "api", sender: "fixture", message: "Check service status",
+        replyTargetUrl: "https://fixture.invalid/receive", maxRetries: 2,
+      });
+    }
+    prior.updateWorkflow("retrying", { status: "retrying", attempts: 1 });
+    assert.equal(prior.claimAttempt("interrupted", 0)?.attempts, 1);
+    assert.equal(prior.claimAttempt("interrupted", 0), null);
+    prior.close();
+
+    const app = createOpsRelayApp({ ...testConfig, dbPath }, {
+      fetchImpl: async (url, init) => {
+        if (String(url).includes("fixture.invalid")) {
+          deliveries.push(new Headers(init?.headers).get("Idempotency-Key") ?? "");
+        }
+        return jsonResponse({ status: { indicator: "none", description: "ok" }, incidents: [] });
+      },
+    });
+    try {
+      assert.equal(app.store.getWorkflow("interrupted")?.status, "failed");
+      assert.equal(app.engine.retryWorkflow("retrying")?.status, "retrying");
+      for (const id of ["queued", "retrying"]) {
+        const current = await app.engine.waitForCompletion(id, 5000);
+        assert.equal(current?.status, "completed");
+        assert.equal(current?.attempts, id === "queued" ? 1 : 2);
+      }
+      assert.deepEqual(deliveries.sort(), ["queued", "retrying"]);
+    } finally {
+      app.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("leaves a scheduled retry under the existing timer's control", () => {
+    const row = instance.store.createWorkflow({
+      id: "wf_retry_pending",
+      sessionId: "session_retry",
+      channel: "api",
+      sender: "test",
+      message: "Check the scheduled retry",
+      maxRetries: 1,
+    });
+    instance.store.updateWorkflow(row.id, { status: "retrying", attempts: 1 });
+    const before = instance.engine.getQueueDepth();
+    try {
+      assert.equal(instance.engine.retryWorkflow(row.id)?.status, "retrying");
+      assert.equal(instance.engine.retryWorkflow(row.id)?.attempts, 1);
+      assert.deepEqual(instance.engine.getQueueDepth(), before);
+      assert.equal(instance.store.getSteps(row.id).length, 0);
+    } finally {
+      instance.store.updateWorkflow(row.id, { status: "failed" });
+    }
   });
 
   it("executes a multi-API triage workflow and records evidence, steps, and deduplication", async () => {
